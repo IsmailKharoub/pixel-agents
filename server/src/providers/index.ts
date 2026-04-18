@@ -17,7 +17,7 @@ import { copyHookScript as copyClaudeHookScript } from './hook/claude/claudeHook
 import { openclawProvider } from './hook/openclaw/openclaw.js';
 import { copyHookScript as copyOpenClawHookScript } from './hook/openclaw/openclawHookInstaller.js';
 
-export { claudeProvider, openclawProvider, copyClaudeHookScript, copyOpenClawHookScript };
+export { claudeProvider, copyClaudeHookScript, copyOpenClawHookScript, openclawProvider };
 
 export type HookProviderId = 'claude' | 'openclaw';
 
