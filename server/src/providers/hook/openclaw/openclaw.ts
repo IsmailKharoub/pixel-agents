@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import type { AgentEvent, HookProvider } from '../../../provider.js';
@@ -70,6 +72,26 @@ export function formatToolStatus(toolName: string, input?: unknown): string {
       return 'Updating plan';
     case 'sessions_yield':
       return 'Waiting for background work';
+    case 'sessions_spawn': {
+      const label = typeof inp.label === 'string' ? inp.label : '';
+      const task = typeof inp.task === 'string' ? inp.task : '';
+      if (label) return `Spawning worker: ${truncate(label, 40)}`;
+      if (task) return `Spawning worker: ${truncate(task, 40)}`;
+      return 'Spawning worker';
+    }
+    case 'subagents': {
+      const action = typeof inp.action === 'string' ? inp.action : '';
+      switch (action) {
+        case 'list':
+          return 'Checking workers';
+        case 'kill':
+          return 'Stopping worker';
+        case 'steer':
+          return 'Steering worker';
+        default:
+          return 'Managing workers';
+      }
+    }
     default:
       return `Using ${toolName}`;
   }
@@ -156,6 +178,39 @@ function normalizeHookEvent(
   }
 }
 
+function getSessionDirs(_workspacePath: string): string[] {
+  const agentsRoot = path.join(os.homedir(), '.openclaw', 'agents');
+
+  try {
+    if (!fs.existsSync(agentsRoot)) {
+      return [path.join(agentsRoot, 'main', 'sessions')];
+    }
+
+    const sessionDirs = fs
+      .readdirSync(agentsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(agentsRoot, entry.name, 'sessions'))
+      .filter((dir) => fs.existsSync(dir));
+
+    if (sessionDirs.length > 0) return sessionDirs;
+  } catch {
+    // Ignore discovery errors and fall back to the default path below.
+  }
+
+  return [path.join(agentsRoot, 'main', 'sessions')];
+}
+
+function buildLaunchCommand(
+  sessionId: string,
+  cwd: string,
+): { command: string; args: string[]; env?: Record<string, string> } {
+  return {
+    command: 'openclaw',
+    args: ['tui', '--session', sessionId],
+    env: { PWD: cwd },
+  };
+}
+
 function installHooks(_serverUrl: string, _authToken: string): Promise<void> {
   installerInstallHooks();
   return Promise.resolve();
@@ -183,7 +238,11 @@ export const openclawProvider: HookProvider = {
 
   formatToolStatus,
   permissionExemptTools: new Set(['update_plan', 'sessions_yield']),
-  subagentToolNames: new Set(['Agent', 'Task']),
+  subagentToolNames: new Set(['sessions_spawn']),
+
+  getSessionDirs,
+  sessionFilePattern: '*.jsonl',
+  buildLaunchCommand,
 };
 
 export { copyHookScript as copyOpenClawHookScript };

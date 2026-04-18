@@ -19,7 +19,32 @@ import {
 } from './timerManager.js';
 import type { AgentState } from './types.js';
 
-const PERMISSION_EXEMPT_TOOLS = new Set(['Task', 'Agent', 'AskUserQuestion']);
+const DEFAULT_PERMISSION_EXEMPT_TOOLS = new Set(['Task', 'Agent', 'AskUserQuestion']);
+
+function getPermissionExemptTools(): Set<string> {
+  return new Set(hookProvider?.permissionExemptTools ?? DEFAULT_PERMISSION_EXEMPT_TOOLS);
+}
+
+function isSubagentSpawnTool(toolName: string): boolean {
+  if (hookProvider?.subagentToolNames?.has(toolName)) return true;
+  return toolName === 'Task' || toolName === 'Agent';
+}
+
+function isBackgroundAgentLaunch(toolName: string, block: Record<string, unknown>): boolean {
+  if (toolName === 'Task' || toolName === 'Agent') {
+    return isAsyncAgentResult(block);
+  }
+
+  if (toolName === 'sessions_spawn') {
+    const details = block.details;
+    if (typeof details === 'object' && details !== null) {
+      const typedDetails = details as Record<string, unknown>;
+      return typedDetails.status === 'accepted' && typeof typedDetails.childSessionKey === 'string';
+    }
+  }
+
+  return false;
+}
 
 /** Hook provider: supplies formatToolStatus + team.extractTeamMetadataFromRecord.
  *  Registered once at startup via setHookProvider(). Functions below assume it's set. */
@@ -176,7 +201,7 @@ export function processTranscriptLine(
             agent.activeToolIds.add(block.id);
             agent.activeToolStatuses.set(block.id, status);
             agent.activeToolNames.set(block.id, toolName);
-            if (!PERMISSION_EXEMPT_TOOLS.has(toolName)) {
+            if (!getPermissionExemptTools().has(toolName)) {
               hasNonExemptTool = true;
             }
             // Detect tmux vs inline team mode from Agent tool's run_in_background flag
@@ -201,7 +226,7 @@ export function processTranscriptLine(
             // EXCEPTION: subagent-spawn tools (Task/Agent) ALWAYS use JSONL so the sub-agent
             // character is created with the REAL tool id. SubagentStop and subagentClear use
             // the real id -- a synthetic-id sub-agent from PreToolUse could never be matched.
-            const isSubagentSpawn = toolName === 'Agent' || toolName === 'Task';
+            const isSubagentSpawn = isSubagentSpawnTool(toolName);
             if (!agent.hookDelivered || isSubagentSpawn) {
               const runInBackground = isSubagentSpawn && block.input?.run_in_background === true;
               webview?.postMessage({
@@ -221,7 +246,13 @@ export function processTranscriptLine(
         // produces false positives. Permission on teammates comes from the lead's
         // routed Notification(permission_prompt) hook — slower but accurate.
         if (hasNonExemptTool && !agent.hookDelivered && !agent.leadAgentId) {
-          startPermissionTimer(agentId, agents, permissionTimers, PERMISSION_EXEMPT_TOOLS, webview);
+          startPermissionTimer(
+            agentId,
+            agents,
+            permissionTimers,
+            getPermissionExemptTools(),
+            webview,
+          );
         }
       } else if (blocks.some((b) => b.type === 'text') && !agent.hadToolsInTurn) {
         // Text-only response in a turn that hasn't used any tools.
@@ -243,6 +274,24 @@ export function processTranscriptLine(
       console.warn(
         `[Pixel Agents] Agent ${agentId}: assistant record has no content. Keys: ${Object.keys(record).join(', ')}`,
       );
+    } else if (record.type === 'message') {
+      processOpenClawMessageRecord(
+        agentId,
+        record,
+        agents,
+        waitingTimers,
+        permissionTimers,
+        webview,
+      );
+    } else if (record.type === 'custom_message') {
+      processOpenClawCustomRecord(
+        agentId,
+        record,
+        agents,
+        waitingTimers,
+        permissionTimers,
+        webview,
+      );
     } else if (record.type === 'progress') {
       processProgressRecord(agentId, record, agents, waitingTimers, permissionTimers, webview);
     } else if (record.type === 'user') {
@@ -258,8 +307,8 @@ export function processTranscriptLine(
 
               // Detect background agent launches — keep the tool alive until queue-operation
               if (
-                (completedToolName === 'Task' || completedToolName === 'Agent') &&
-                isAsyncAgentResult(block)
+                completedToolName !== undefined &&
+                isBackgroundAgentLaunch(completedToolName, block)
               ) {
                 console.log(
                   `[Pixel Agents] Agent ${agentId} background agent launched: ${completedToolId}`,
@@ -272,7 +321,7 @@ export function processTranscriptLine(
                 `[Pixel Agents] JSONL: Agent ${agentId} - tool done: ${block.tool_use_id}`,
               );
               // If the completed tool was a Task/Agent, clear its subagent tools
-              if (completedToolName === 'Task' || completedToolName === 'Agent') {
+              if (completedToolName !== undefined && isSubagentSpawnTool(completedToolName)) {
                 agent.activeSubagentToolIds.delete(completedToolId);
                 agent.activeSubagentToolNames.delete(completedToolId);
                 webview?.postMessage({
@@ -287,7 +336,7 @@ export function processTranscriptLine(
               // Send agentToolDone when hooks are off, or for Task/Agent tools
               // (which always use JSONL path for consistent sub-agent lifecycle).
               const isCompletedAgentTool =
-                completedToolName === 'Task' || completedToolName === 'Agent';
+                completedToolName !== undefined && isSubagentSpawnTool(completedToolName);
               if (!agent.hookDelivered || isCompletedAgentTool) {
                 const toolId = completedToolId;
                 setTimeout(() => {
@@ -368,7 +417,7 @@ export function processTranscriptLine(
           agent.activeToolStatuses.delete(toolId);
           const toolName = agent.activeToolNames.get(toolId);
           agent.activeToolNames.delete(toolId);
-          if (toolName === 'Task' || toolName === 'Agent') {
+          if (toolName && isSubagentSpawnTool(toolName)) {
             agent.activeSubagentToolIds.delete(toolId);
             agent.activeSubagentToolNames.delete(toolId);
           }
@@ -430,6 +479,129 @@ export function processTranscriptLine(
   }
 }
 
+function processOpenClawMessageRecord(
+  agentId: number,
+  record: Record<string, unknown>,
+  agents: Map<number, AgentState>,
+  waitingTimers: Map<number, ReturnType<typeof setTimeout>>,
+  permissionTimers: Map<number, ReturnType<typeof setTimeout>>,
+  webview: vscode.Webview | undefined,
+): void {
+  const agent = agents.get(agentId);
+  if (!agent) return;
+
+  const message = record.message as Record<string, unknown> | undefined;
+  if (!message) return;
+
+  const role = message.role;
+  const content = message.content;
+
+  if (role === 'assistant' && Array.isArray(content)) {
+    let hasNonExemptTool = false;
+    let hasText = false;
+
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (block.type === 'toolCall' && typeof block.id === 'string') {
+        const toolName = typeof block.name === 'string' ? block.name : '';
+        const input =
+          typeof block.arguments === 'object' && block.arguments !== null
+            ? (block.arguments as Record<string, unknown>)
+            : {};
+        const status = formatToolStatus(toolName, input);
+
+        cancelWaitingTimer(agentId, waitingTimers);
+        agent.isWaiting = false;
+        agent.hadToolsInTurn = true;
+        agent.activeToolIds.add(block.id);
+        agent.activeToolStatuses.set(block.id, status);
+        agent.activeToolNames.set(block.id, toolName);
+        if (!getPermissionExemptTools().has(toolName)) hasNonExemptTool = true;
+
+        webview?.postMessage({
+          type: 'agentToolStart',
+          id: agentId,
+          toolId: block.id,
+          status,
+          toolName,
+          permissionActive: agent.permissionSent,
+          runInBackground: isSubagentSpawnTool(toolName),
+        });
+      } else if (block.type === 'text') {
+        hasText = true;
+      }
+    }
+
+    webview?.postMessage({ type: 'agentStatus', id: agentId, status: 'active' });
+    if (hasNonExemptTool && !agent.hookDelivered && !agent.leadAgentId) {
+      startPermissionTimer(agentId, agents, permissionTimers, getPermissionExemptTools(), webview);
+    } else if (hasText && !agent.hadToolsInTurn && !agent.hookDelivered) {
+      startWaitingTimer(agentId, TEXT_IDLE_DELAY_MS, agents, waitingTimers, webview);
+    }
+    return;
+  }
+
+  if (role === 'toolResult') {
+    const completedToolId = typeof message.toolCallId === 'string' ? message.toolCallId : undefined;
+    if (!completedToolId) return;
+
+    const completedToolName =
+      typeof message.toolName === 'string'
+        ? message.toolName
+        : agent.activeToolNames.get(completedToolId);
+
+    if (completedToolName && isBackgroundAgentLaunch(completedToolName, message)) {
+      agent.backgroundAgentToolIds.add(completedToolId);
+      return;
+    }
+
+    if (completedToolName && isSubagentSpawnTool(completedToolName)) {
+      agent.activeSubagentToolIds.delete(completedToolId);
+      agent.activeSubagentToolNames.delete(completedToolId);
+      webview?.postMessage({ type: 'subagentClear', id: agentId, parentToolId: completedToolId });
+    }
+
+    agent.activeToolIds.delete(completedToolId);
+    agent.activeToolStatuses.delete(completedToolId);
+    agent.activeToolNames.delete(completedToolId);
+
+    setTimeout(() => {
+      webview?.postMessage({ type: 'agentToolDone', id: agentId, toolId: completedToolId });
+    }, TOOL_DONE_DELAY_MS);
+
+    if (agent.activeToolIds.size === 0) {
+      agent.hadToolsInTurn = false;
+    }
+    return;
+  }
+
+  if (role === 'user') {
+    cancelWaitingTimer(agentId, waitingTimers);
+    clearAgentActivity(agent, agentId, permissionTimers, webview);
+    agent.hadToolsInTurn = false;
+  }
+}
+
+function processOpenClawCustomRecord(
+  agentId: number,
+  record: Record<string, unknown>,
+  agents: Map<number, AgentState>,
+  waitingTimers: Map<number, ReturnType<typeof setTimeout>>,
+  permissionTimers: Map<number, ReturnType<typeof setTimeout>>,
+  webview: vscode.Webview | undefined,
+): void {
+  const agent = agents.get(agentId);
+  if (!agent) return;
+
+  if (record.customType === 'openclaw.sessions_yield') {
+    cancelPermissionTimer(agentId, permissionTimers);
+    cancelWaitingTimer(agentId, waitingTimers);
+    agent.isWaiting = true;
+    agent.permissionSent = false;
+    agent.hadToolsInTurn = false;
+    webview?.postMessage({ type: 'agentStatus', id: agentId, status: 'waiting' });
+  }
+}
+
 function processProgressRecord(
   agentId: number,
   record: Record<string, unknown>,
@@ -453,7 +625,7 @@ function processProgressRecord(
   const dataType = data.type as string | undefined;
   if (dataType === 'bash_progress' || dataType === 'mcp_progress') {
     if (agent.activeToolIds.has(parentToolId) && !agent.hookDelivered && !agent.leadAgentId) {
-      startPermissionTimer(agentId, agents, permissionTimers, PERMISSION_EXEMPT_TOOLS, webview);
+      startPermissionTimer(agentId, agents, permissionTimers, getPermissionExemptTools(), webview);
     }
     return;
   }
@@ -496,7 +668,7 @@ function processProgressRecord(
         }
         subNames.set(block.id, toolName);
 
-        if (!PERMISSION_EXEMPT_TOOLS.has(toolName)) {
+        if (!getPermissionExemptTools().has(toolName)) {
           hasNonExemptSubTool = true;
         }
 
@@ -510,7 +682,7 @@ function processProgressRecord(
       }
     }
     if (hasNonExemptSubTool && !agent.hookDelivered) {
-      startPermissionTimer(agentId, agents, permissionTimers, PERMISSION_EXEMPT_TOOLS, webview);
+      startPermissionTimer(agentId, agents, permissionTimers, getPermissionExemptTools(), webview);
     }
   } else if (msgType === 'user') {
     for (const block of content) {
@@ -545,7 +717,7 @@ function processProgressRecord(
     let stillHasNonExempt = false;
     for (const [, subNames] of agent.activeSubagentToolNames) {
       for (const [, toolName] of subNames) {
-        if (!PERMISSION_EXEMPT_TOOLS.has(toolName)) {
+        if (!getPermissionExemptTools().has(toolName)) {
           stillHasNonExempt = true;
           break;
         }
@@ -553,7 +725,7 @@ function processProgressRecord(
       if (stillHasNonExempt) break;
     }
     if (stillHasNonExempt && !agent.hookDelivered) {
-      startPermissionTimer(agentId, agents, permissionTimers, PERMISSION_EXEMPT_TOOLS, webview);
+      startPermissionTimer(agentId, agents, permissionTimers, getPermissionExemptTools(), webview);
     }
   }
 }
