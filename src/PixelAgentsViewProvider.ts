@@ -5,11 +5,12 @@ import * as vscode from 'vscode';
 
 import type { HookEvent } from '../server/src/hookEventHandler.js';
 import { HookEventHandler } from '../server/src/hookEventHandler.js';
+import type { HookProvider } from '../server/src/provider.js';
 import {
-  installHooks,
-  uninstallHooks,
-} from '../server/src/providers/hook/claude/claudeHookInstaller.js';
-import { claudeProvider, copyHookScript } from '../server/src/providers/index.js';
+  getHookProvider,
+  getHookScriptCopier,
+  type HookProviderId,
+} from '../server/src/providers/index.js';
 import { PixelAgentsServer } from '../server/src/server.js';
 import {
   getProjectDirPath,
@@ -66,6 +67,9 @@ import { setHookProvider } from './transcriptParser.js';
 import type { AgentState } from './types.js';
 
 export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
+  private readonly activeProviderId: HookProviderId;
+  private readonly activeHookProvider: HookProvider;
+  private readonly copyHookScript: (extensionPath: string) => void;
   nextAgentId = { current: 1 };
   nextTerminalIndex = { current: 1 };
   agents = new Map<number, AgentState>();
@@ -108,6 +112,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   private hookEventHandler: HookEventHandler | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {
+    const configuredProvider = process.env.PIXEL_AGENTS_PROVIDER;
+    this.activeProviderId = configuredProvider === 'openclaw' ? 'openclaw' : 'claude';
+    this.activeHookProvider = getHookProvider(this.activeProviderId);
+    this.copyHookScript = getHookScriptCopier(this.activeProviderId);
+    console.log(`[Pixel Agents] Active hook provider: ${this.activeHookProvider.id}`);
     this.initHooks();
   }
 
@@ -129,16 +138,16 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       this.waitingTimers,
       this.permissionTimers,
       () => this.webview,
-      claudeProvider,
+      this.activeHookProvider,
       this.watchAllSessions,
     );
 
-    // Register Claude's team provider (if present on the hook provider) with the file
-    // watcher module + transcriptParser, plus the teammate removal callback.
-    if (claudeProvider.team) {
-      setTeamProvider(claudeProvider.team);
+    // Register the active provider's team provider (if present) with the file watcher
+    // module + transcriptParser, plus the teammate removal callback.
+    if (this.activeHookProvider.team) {
+      setTeamProvider(this.activeHookProvider.team);
     }
-    setHookProvider(claudeProvider);
+    setHookProvider(this.activeHookProvider);
     setTeammateRemovalCallback((id) => this.removeTeammate(id, 'team-config'));
 
     this.hookEventHandler.setLifecycleCallbacks({
@@ -256,8 +265,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         const hooksEnabled = this.context.globalState.get<boolean>(GLOBAL_KEY_HOOKS_ENABLED, true);
         this.hooksEnabled.current = hooksEnabled;
         if (hooksEnabled) {
-          installHooks();
-          copyHookScript(this.context.extensionPath);
+          void this.activeHookProvider.installHooks(
+            `http://127.0.0.1:${config.port}`,
+            config.token,
+          );
+          this.copyHookScript(this.context.extensionPath);
         }
         console.log(`[Pixel Agents] Server: ready on port ${config.port}`);
       })
@@ -335,6 +347,13 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
     webviewView.webview.onDidReceiveMessage(async (message) => {
       if (message.type === 'openClaude') {
+        if (!this.activeHookProvider.buildLaunchCommand) {
+          void vscode.window.showWarningMessage(
+            `${this.activeHookProvider.displayName} launch is not wired yet. Observation mode only for now.`,
+          );
+          return;
+        }
+
         const prevAgentIds = new Set(this.agents.keys());
         await launchNewTerminal(
           this.nextAgentId,
@@ -412,12 +431,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         this.context.globalState.update(GLOBAL_KEY_HOOKS_ENABLED, enabled);
         this.hooksEnabled.current = enabled;
         if (enabled) {
-          installHooks();
-          copyHookScript(this.context.extensionPath);
-          console.log('[Pixel Agents] Hooks enabled by user');
+          const serverConfig = this.pixelAgentsServer?.getConfig();
+          if (serverConfig) {
+            void this.activeHookProvider.installHooks(
+              `http://127.0.0.1:${serverConfig.port}`,
+              serverConfig.token,
+            );
+          }
+          this.copyHookScript(this.context.extensionPath);
+          console.log(`[Pixel Agents] Hooks enabled for ${this.activeHookProvider.id}`);
         } else {
-          uninstallHooks();
-          console.log('[Pixel Agents] Hooks disabled by user');
+          void this.activeHookProvider.uninstallHooks();
+          console.log(`[Pixel Agents] Hooks disabled for ${this.activeHookProvider.id}`);
         }
       } else if (message.type === 'setHooksInfoShown') {
         this.context.globalState.update(GLOBAL_KEY_HOOKS_INFO_SHOWN, true);

@@ -200,7 +200,13 @@ export class PixelAgentsServer {
       if (responded) return;
       try {
         const event = JSON.parse(body) as Record<string, unknown>;
-        if (event.session_id && event.hook_event_name) {
+        const hasSessionId =
+          typeof event.session_id === 'string' || typeof event.sessionId === 'string';
+        const hasEventName =
+          typeof event.hook_event_name === 'string' ||
+          typeof event.event === 'string' ||
+          typeof event.type === 'string';
+        if (hasSessionId && hasEventName) {
           this.callback?.(providerId, event);
         }
         res.writeHead(200);
