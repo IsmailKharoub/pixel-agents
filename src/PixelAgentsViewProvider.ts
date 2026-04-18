@@ -161,6 +161,8 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           sessionId,
           transcriptPath,
           cwd,
+          this.activeHookProvider.id,
+          this.activeHookProvider.displayName,
           this.knownJsonlFiles,
           this.nextAgentId,
           this.agents,
@@ -194,6 +196,17 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           this.unregisterAgentHook(agent);
           agent.sessionId = newSessionId;
           this.registerAgentHook(agent);
+          this.webview?.postMessage({
+            type: 'agentSessionInfo',
+            id: agent.id,
+            sessionId: newSessionId,
+            providerId: agent.providerId ?? this.activeHookProvider.id,
+            providerName: this.activeHookProvider.displayName,
+            isExternal: agent.isExternal,
+            hooksOnly: agent.hooksOnly ?? false,
+            canFocus: !agent.isExternal,
+            canClose: true,
+          });
         }
       },
       onSessionResume: (transcriptPath) => {
@@ -356,6 +369,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
         const prevAgentIds = new Set(this.agents.keys());
         await launchNewTerminal(
+          this.activeHookProvider,
           this.nextAgentId,
           this.nextTerminalIndex,
           this.agents,
@@ -460,7 +474,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           // Remove all external agents not from the current workspace folders
           const workspaceDirs = new Set<string>();
           for (const folder of vscode.workspace.workspaceFolders ?? []) {
-            const dir = getProjectDirPath(folder.uri.fsPath);
+            const dir = getProjectDirPath(this.activeHookProvider, folder.uri.fsPath);
             if (dir) workspaceDirs.add(dir);
           }
           const toRemove: number[] = [];
@@ -543,6 +557,12 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           hooksEnabled,
           hooksInfoShown,
           externalAssetDirectories: config.externalAssetDirectories,
+          providerId: this.activeHookProvider.id,
+          providerDisplayName: this.activeHookProvider.displayName,
+          canLaunchSessions: !!this.activeHookProvider.buildLaunchCommand,
+          hasSessionFiles:
+            !!this.activeHookProvider.getSessionDirs ||
+            !!this.activeHookProvider.sessionFilePattern,
         });
 
         // Send workspace folders to webview (only when multi-root)
@@ -555,7 +575,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         }
 
         // Ensure project scan runs even with no restored agents (to adopt external terminals)
-        const projectDir = getProjectDirPath();
+        const projectDir = getProjectDirPath(this.activeHookProvider);
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         console.log(`[Pixel Agents] Debug: Platform: ${process.platform}, arch: ${process.arch}`);
         console.log('[Extension] workspaceRoot:', workspaceRoot);
@@ -599,7 +619,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           // so agents running in any workspace folder are discovered
           if (wsFolders && wsFolders.length > 1) {
             for (const folder of wsFolders) {
-              const folderProjectDir = getProjectDirPath(folder.uri.fsPath);
+              const folderProjectDir = getProjectDirPath(
+                this.activeHookProvider,
+                folder.uri.fsPath,
+              );
               if (folderProjectDir && folderProjectDir !== projectDir) {
                 console.log(
                   `[Pixel Agents] Registering additional project dir: ${folderProjectDir}`,
@@ -715,19 +738,21 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.startLayoutWatcher();
           }
         })();
-        sendExistingAgents(this.agents, this.context, this.webview);
+        sendExistingAgents(this.agents, this.context, this.webview, this.activeHookProvider);
       } else if (message.type === 'requestDiagnostics') {
         // Send connection diagnostics for all agents to the Debug View
         const diagnostics: Array<Record<string, unknown>> = [];
         for (const [, agent] of this.agents) {
           let jsonlExists = false;
           let fileSize = 0;
-          try {
-            const stat = fs.statSync(agent.jsonlFile);
-            jsonlExists = true;
-            fileSize = stat.size;
-          } catch {
-            /* file doesn't exist */
+          if (agent.jsonlFile) {
+            try {
+              const stat = fs.statSync(agent.jsonlFile);
+              jsonlExists = true;
+              fileSize = stat.size;
+            } catch {
+              /* file doesn't exist */
+            }
           }
           diagnostics.push({
             id: agent.id,
@@ -739,11 +764,13 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             fileOffset: agent.fileOffset,
             lastDataAt: agent.lastDataAt,
             linesProcessed: agent.linesProcessed,
+            hooksOnly: agent.hooksOnly ?? false,
+            providerId: agent.providerId ?? this.activeHookProvider.id,
           });
         }
         this.webview?.postMessage({ type: 'agentDiagnostics', agents: diagnostics });
       } else if (message.type === 'openSessionsFolder') {
-        const projectDir = getProjectDirPath();
+        const projectDir = getProjectDirPath(this.activeHookProvider);
         if (projectDir && fs.existsSync(projectDir)) {
           vscode.env.openExternal(vscode.Uri.file(projectDir));
         }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import type { AgentSessionMeta } from '../hooks/useExtensionMessages.js';
 import type { ToolActivity } from '../office/types.js';
 import { vscode } from '../vscodeApi.js';
 import { Button } from './ui/Button.js';
@@ -14,10 +15,14 @@ interface AgentDiagnostics {
   fileOffset: number;
   lastDataAt: number;
   linesProcessed: number;
+  hooksOnly?: boolean;
+  providerId?: string;
 }
 
 interface DebugViewProps {
   agents: number[];
+  agentSessions: Record<number, AgentSessionMeta>;
+  providerDisplayName: string;
   selectedAgent: number | null;
   agentTools: Record<number, ToolActivity[]>;
   agentStatuses: Record<number, string>;
@@ -60,6 +65,8 @@ function formatTimeAgo(ms: number): string {
 
 export function DebugView({
   agents,
+  agentSessions,
+  providerDisplayName,
   selectedAgent,
   agentTools,
   agentStatuses,
@@ -100,6 +107,9 @@ export function DebugView({
     const status = agentStatuses[id];
     const hasActiveTools = tools.some((t) => !t.done);
     const diag = diagnostics[id];
+    const session = agentSessions[id];
+    const sessionMode = session?.hooksOnly || diag?.hooksOnly ? 'hooks-only' : 'transcript';
+    const providerLabel = session?.providerName || providerDisplayName;
     return (
       <div
         key={id}
@@ -120,11 +130,19 @@ export function DebugView({
               vscode.postMessage({ type: 'closeAgent', id });
             }}
             className={`opacity-70 ${isSelected ? 'text-white' : ''}`}
-            title="Close agent"
+            title={session?.isExternal ? 'Dismiss session' : 'Close session'}
           >
-            ✕
+            {session?.isExternal ? 'Dismiss' : 'Close'}
           </Button>
         </span>
+        <div className="px-10 text-xs opacity-70 flex flex-col gap-1">
+          <span>
+            {providerLabel} • {sessionMode} • {session?.isExternal ? 'external' : 'managed'}
+          </span>
+          {session?.sessionId && (
+            <span className="opacity-60 break-all">session {session.sessionId}</span>
+          )}
+        </div>
         {(tools.length > 0 || status === 'waiting') && (
           <div className="flex flex-col gap-[1px] mt-4 pl-4">
             {tools.map((tool) => (
@@ -151,25 +169,42 @@ export function DebugView({
         {diag && (
           <div className="mt-6 py-4 px-6 text-xs opacity-70 flex flex-col gap-2 border-t border-white/8">
             <span>
-              <span className={diag.jsonlExists ? 'text-status-success' : 'text-status-error'}>
-                {diag.jsonlExists ? 'JSONL connected' : 'JSONL not found'}
+              <span
+                className={
+                  diag.hooksOnly
+                    ? 'text-status-success'
+                    : diag.jsonlExists
+                      ? 'text-status-success'
+                      : 'text-status-error'
+                }
+              >
+                {diag.hooksOnly
+                  ? 'Hooks-only session'
+                  : diag.jsonlExists
+                    ? 'JSONL connected'
+                    : 'JSONL not found'}
               </span>
               {' | '}
               Lines: {diag.linesProcessed}
               {' | '}
               Last data: {formatTimeAgo(diag.lastDataAt)}
             </span>
-            <span className="opacity-60 text-2xs break-all">{diag.jsonlFile}</span>
+            {!!diag.jsonlFile && (
+              <span className="opacity-60 text-2xs break-all">{diag.jsonlFile}</span>
+            )}
             {!diag.projectDirExists && (
               <span className="text-2xs text-status-error">
                 Project dir does not exist: {diag.projectDir}
               </span>
             )}
-            {diag.jsonlExists && diag.fileSize > 0 && diag.linesProcessed === 0 && (
-              <span className="text-2xs text-status-permission">
-                File has data ({diag.fileSize} bytes) but 0 lines parsed. Possible format issue.
-              </span>
-            )}
+            {!diag.hooksOnly &&
+              diag.jsonlExists &&
+              diag.fileSize > 0 &&
+              diag.linesProcessed === 0 && (
+                <span className="text-2xs text-status-permission">
+                  File has data ({diag.fileSize} bytes) but 0 lines parsed. Possible format issue.
+                </span>
+              )}
           </div>
         )}
       </div>

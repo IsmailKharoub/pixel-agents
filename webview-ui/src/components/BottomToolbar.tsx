@@ -7,20 +7,24 @@ import { Dropdown, DropdownItem } from './ui/Dropdown.js';
 
 interface BottomToolbarProps {
   isEditMode: boolean;
-  onOpenClaude: () => void;
+  onOpenSession: () => void;
   onToggleEditMode: () => void;
   isSettingsOpen: boolean;
   onToggleSettings: () => void;
   workspaceFolders: WorkspaceFolder[];
+  providerDisplayName: string;
+  canLaunchSessions: boolean;
 }
 
 export function BottomToolbar({
   isEditMode,
-  onOpenClaude,
+  onOpenSession,
   onToggleEditMode,
   isSettingsOpen,
   onToggleSettings,
   workspaceFolders,
+  providerDisplayName,
+  canLaunchSessions,
 }: BottomToolbarProps) {
   const [isFolderPickerOpen, setIsFolderPickerOpen] = useState(false);
   const [isBypassMenuOpen, setIsBypassMenuOpen] = useState(false);
@@ -42,16 +46,18 @@ export function BottomToolbar({
   const hasMultipleFolders = workspaceFolders.length > 1;
 
   const handleAgentClick = () => {
+    if (!canLaunchSessions) return;
     setIsBypassMenuOpen(false);
     pendingBypassRef.current = false;
     if (hasMultipleFolders) {
       setIsFolderPickerOpen((v) => !v);
     } else {
-      onOpenClaude();
+      onOpenSession();
     }
   };
 
   const handleAgentHover = () => {
+    if (!canLaunchSessions) return;
     if (!isFolderPickerOpen) {
       setIsBypassMenuOpen(true);
     }
@@ -89,15 +95,23 @@ export function BottomToolbar({
         onMouseLeave={handleAgentLeave}
       >
         <Button
-          variant="accent"
+          variant={canLaunchSessions ? 'accent' : 'disabled'}
           onClick={handleAgentClick}
+          disabled={!canLaunchSessions}
+          title={
+            canLaunchSessions
+              ? `Launch a new ${providerDisplayName} session`
+              : `${providerDisplayName} sessions can't be launched from Pixel Agents yet`
+          }
           className={
-            isFolderPickerOpen || isBypassMenuOpen
-              ? 'bg-accent-bright'
-              : 'bg-accent hover:bg-accent-bright'
+            !canLaunchSessions
+              ? ''
+              : isFolderPickerOpen || isBypassMenuOpen
+                ? 'bg-accent-bright'
+                : 'bg-accent hover:bg-accent-bright'
           }
         >
-          + Agent
+          + Session
         </Button>
         <Dropdown isOpen={isBypassMenuOpen}>
           <DropdownItem onClick={() => handleBypassSelect(true)}>

@@ -15,6 +15,8 @@ interface SettingsModalProps {
   alwaysShowOverlay: boolean;
   onToggleAlwaysShowOverlay: () => void;
   externalAssetDirectories: string[];
+  providerDisplayName: string;
+  hasSessionFiles: boolean;
   watchAllSessions: boolean;
   onToggleWatchAllSessions: () => void;
   hooksEnabled: boolean;
@@ -29,6 +31,8 @@ export function SettingsModal({
   alwaysShowOverlay,
   onToggleAlwaysShowOverlay,
   externalAssetDirectories,
+  providerDisplayName,
+  hasSessionFiles,
   watchAllSessions,
   onToggleWatchAllSessions,
   hooksEnabled,
@@ -43,8 +47,14 @@ export function SettingsModal({
           vscode.postMessage({ type: 'openSessionsFolder' });
           onClose();
         }}
+        disabled={!hasSessionFiles}
+        right={
+          !hasSessionFiles ? (
+            <span className="text-2xs text-text-muted">Unavailable</span>
+          ) : undefined
+        }
       >
-        Open Sessions Folder
+        Open {providerDisplayName} Session Folder
       </MenuItem>
       <MenuItem
         onClick={() => {

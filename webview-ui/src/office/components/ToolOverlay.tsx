@@ -18,7 +18,7 @@ import {
   TOKEN_WARN_THRESHOLD,
   TOOL_OVERLAY_VERTICAL_OFFSET,
 } from '../../constants.js';
-import type { SubagentCharacter } from '../../hooks/useExtensionMessages.js';
+import type { AgentSessionMeta, SubagentCharacter } from '../../hooks/useExtensionMessages.js';
 import type { OfficeState } from '../engine/officeState.js';
 import type { ToolActivity } from '../types.js';
 import { CharacterState, TILE_SIZE } from '../types.js';
@@ -26,11 +26,13 @@ import { CharacterState, TILE_SIZE } from '../types.js';
 interface ToolOverlayProps {
   officeState: OfficeState;
   agents: number[];
+  agentSessions: Record<number, AgentSessionMeta>;
   agentTools: Record<number, ToolActivity[]>;
   subagentCharacters: SubagentCharacter[];
   containerRef: React.RefObject<HTMLDivElement | null>;
   zoom: number;
   panRef: React.RefObject<{ x: number; y: number }>;
+  onFocusAgent: (id: number) => void;
   onCloseAgent: (id: number) => void;
   alwaysShowOverlay: boolean;
 }
@@ -69,11 +71,13 @@ function getFuelColor(ratio: number): string {
 export function ToolOverlay({
   officeState,
   agents,
+  agentSessions,
   agentTools,
   subagentCharacters,
   containerRef,
   zoom,
   panRef,
+  onFocusAgent,
   onCloseAgent,
   alwaysShowOverlay,
 }: ToolOverlayProps) {
@@ -141,6 +145,7 @@ export function ToolOverlay({
 
         // Determine dot color
         const tools = agentTools[id];
+        const session = agentSessions[id];
         const hasPermission = subHasPermission || tools?.some((t) => t.permissionWait && !t.done);
         const hasActiveTools = tools?.some((t) => !t.done);
         const isActive = ch.isActive;
@@ -157,7 +162,9 @@ export function ToolOverlay({
         const teamRoleLabel = ch.isTeamLead ? 'LEAD' : ch.agentName || null;
         const totalTokens = ch.inputTokens + ch.outputTokens;
         const tokenRatio = totalTokens / MAX_CONTEXT_TOKENS;
-        const hasExtraLines = !!(ch.folderName || teamRoleLabel);
+        const sessionModeLabel = session?.hooksOnly ? 'Hooks only' : session ? 'Transcript' : null;
+        const sessionSourceLabel = session?.isExternal ? 'External' : 'Managed';
+        const hasExtraLines = !!(ch.folderName || teamRoleLabel || session);
 
         return (
           <div
@@ -205,20 +212,41 @@ export function ToolOverlay({
                     {ch.folderName}
                   </span>
                 )}
+                {!isSub && session && (
+                  <span className="text-2xs leading-none overflow-hidden text-ellipsis block opacity-75">
+                    {session.providerName} • {sessionModeLabel} • {sessionSourceLabel}
+                  </span>
+                )}
               </div>
               {isSelected && !isSub && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseAgent(id);
-                  }}
-                  title="Close agent"
-                  className="ml-2 shrink-0 leading-none"
-                >
-                  ×
-                </Button>
+                <div className="ml-2 shrink-0 flex items-center gap-2">
+                  {session?.canFocus && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFocusAgent(id);
+                      }}
+                      title="Focus session"
+                    >
+                      Focus
+                    </Button>
+                  )}
+                  {session?.canClose && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseAgent(id);
+                      }}
+                      title={session?.isExternal ? 'Dismiss session' : 'Close session'}
+                    >
+                      {session?.isExternal ? 'Dismiss' : 'Close'}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
             {isTeamAgent && totalTokens > 0 && (

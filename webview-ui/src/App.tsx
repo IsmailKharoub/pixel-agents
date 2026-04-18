@@ -53,6 +53,7 @@ function App() {
 
   const {
     agents,
+    agentSessions,
     selectedAgent,
     agentTools,
     agentStatuses,
@@ -71,6 +72,9 @@ function App() {
     hooksEnabled,
     setHooksEnabled,
     hooksInfoShown,
+    providerDisplayName,
+    canLaunchSessions,
+    hasSessionFiles,
   } = useExtensionMessages(getOfficeState, editor.setLastSavedLayout, isEditDirty);
 
   // Show migration notice once layout reset is detected
@@ -130,6 +134,10 @@ function App() {
 
   const handleCloseAgent = useCallback((id: number) => {
     vscode.postMessage({ type: 'closeAgent', id });
+  }, []);
+
+  const handleFocusAgent = useCallback((id: number) => {
+    vscode.postMessage({ type: 'focusAgent', id });
   }, []);
 
   const handleClick = useCallback((agentId: number) => {
@@ -241,11 +249,13 @@ function App() {
           <ToolOverlay
             officeState={officeState}
             agents={agents}
+            agentSessions={agentSessions}
             agentTools={agentTools}
             subagentCharacters={subagentCharacters}
             containerRef={containerRef}
             zoom={editor.zoom}
             panRef={editor.panRef}
+            onFocusAgent={handleFocusAgent}
             onCloseAgent={handleCloseAgent}
             alwaysShowOverlay={alwaysShowOverlay}
           />
@@ -253,6 +263,8 @@ function App() {
       ) : (
         <DebugView
           agents={agents}
+          agentSessions={agentSessions}
+          providerDisplayName={providerDisplayName}
           selectedAgent={selectedAgent}
           agentTools={agentTools}
           agentStatuses={agentStatuses}
@@ -302,8 +314,8 @@ function App() {
             <li className="text-sm mb-2">Sound notifications play immediately</li>
           </ul>
           <p className="mb-12 text-text-muted">
-            This works through Claude Code Hooks, small event listeners that notify Pixel Agents
-            whenever something happens in your Claude sessions.
+            This works through provider hooks, small event listeners that notify Pixel Agents
+            whenever something happens in your active sessions.
           </p>
           <div className="text-center">
             <button
@@ -321,11 +333,13 @@ function App() {
 
       <BottomToolbar
         isEditMode={editor.isEditMode}
-        onOpenClaude={editor.handleOpenClaude}
+        onOpenSession={editor.handleOpenClaude}
         onToggleEditMode={editor.handleToggleEditMode}
         isSettingsOpen={isSettingsOpen}
         onToggleSettings={() => setIsSettingsOpen((v) => !v)}
         workspaceFolders={workspaceFolders}
+        providerDisplayName={providerDisplayName}
+        canLaunchSessions={canLaunchSessions}
       />
 
       <VersionIndicator
@@ -349,6 +363,8 @@ function App() {
         alwaysShowOverlay={alwaysShowOverlay}
         onToggleAlwaysShowOverlay={handleToggleAlwaysShowOverlay}
         externalAssetDirectories={externalAssetDirectories}
+        providerDisplayName={providerDisplayName}
+        hasSessionFiles={hasSessionFiles}
         watchAllSessions={watchAllSessions}
         onToggleWatchAllSessions={() => {
           const newVal = !watchAllSessions;

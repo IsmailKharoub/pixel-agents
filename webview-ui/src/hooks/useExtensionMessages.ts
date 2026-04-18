@@ -46,8 +46,19 @@ export interface WorkspaceFolder {
   path: string;
 }
 
+export interface AgentSessionMeta {
+  sessionId: string;
+  providerId: string;
+  providerName: string;
+  isExternal: boolean;
+  hooksOnly: boolean;
+  canFocus: boolean;
+  canClose: boolean;
+}
+
 interface ExtensionMessageState {
   agents: number[];
+  agentSessions: Record<number, AgentSessionMeta>;
   selectedAgent: number | null;
   agentTools: Record<number, ToolActivity[]>;
   agentStatuses: Record<number, string>;
@@ -66,6 +77,10 @@ interface ExtensionMessageState {
   hooksEnabled: boolean;
   setHooksEnabled: (v: boolean) => void;
   hooksInfoShown: boolean;
+  providerId: string;
+  providerDisplayName: string;
+  canLaunchSessions: boolean;
+  hasSessionFiles: boolean;
 }
 
 function saveAgentSeats(os: OfficeState): void {
@@ -83,6 +98,7 @@ export function useExtensionMessages(
   isEditDirty?: () => boolean,
 ): ExtensionMessageState {
   const [agents, setAgents] = useState<number[]>([]);
+  const [agentSessions, setAgentSessions] = useState<Record<number, AgentSessionMeta>>({});
   const [selectedAgent, setSelectedAgent] = useState<number | null>(null);
   const [agentTools, setAgentTools] = useState<Record<number, ToolActivity[]>>({});
   const [agentStatuses, setAgentStatuses] = useState<Record<number, string>>({});
@@ -103,6 +119,28 @@ export function useExtensionMessages(
   const [alwaysShowLabels, setAlwaysShowLabels] = useState(false);
   const [hooksEnabled, setHooksEnabled] = useState(true);
   const [hooksInfoShown, setHooksInfoShown] = useState(true);
+  const [providerId, setProviderId] = useState('claude');
+  const [providerDisplayName, setProviderDisplayName] = useState('Claude Code');
+  const [canLaunchSessions, setCanLaunchSessions] = useState(true);
+  const [hasSessionFiles, setHasSessionFiles] = useState(true);
+
+  const mergeAgentSession = (id: number, partial: Partial<AgentSessionMeta>) => {
+    setAgentSessions((prev) => {
+      const base: AgentSessionMeta = {
+        sessionId: '',
+        providerId,
+        providerName: providerDisplayName,
+        isExternal: false,
+        hooksOnly: false,
+        canFocus: true,
+        canClose: true,
+      };
+      return {
+        ...prev,
+        [id]: Object.assign(base, prev[id] || {}, partial),
+      };
+    });
+  };
 
   // Track whether initial layout has been loaded (ref to avoid re-render)
   const layoutReadyRef = useRef(false);
@@ -157,6 +195,15 @@ export function useExtensionMessages(
         const teammateParentId = msg.parentAgentId as number | undefined;
         const teamName = msg.teamName as string | undefined;
         setAgents((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        mergeAgentSession(id, {
+          sessionId: (msg.sessionId as string | undefined) ?? '',
+          providerId: (msg.providerId as string | undefined) ?? providerId,
+          providerName: (msg.providerName as string | undefined) ?? providerDisplayName,
+          isExternal: (msg.isExternal as boolean | undefined) ?? false,
+          hooksOnly: (msg.hooksOnly as boolean | undefined) ?? false,
+          canFocus: !((msg.isExternal as boolean | undefined) ?? false),
+          canClose: true,
+        });
         // Don't auto-select teammates (keep focus on lead)
         if (!isTeammate) {
           setSelectedAgent(id);
@@ -205,6 +252,12 @@ export function useExtensionMessages(
         os.removeAllSubagents(id);
         setSubagentCharacters((prev) => prev.filter((s) => s.parentAgentId !== id));
         os.removeAgent(id);
+        setAgentSessions((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
       } else if (msg.type === 'existingAgents') {
         const incoming = msg.agents as number[];
         const meta = (msg.agentMeta || {}) as Record<
@@ -212,6 +265,7 @@ export function useExtensionMessages(
           { palette?: number; hueShift?: number; seatId?: string }
         >;
         const folderNames = (msg.folderNames || {}) as Record<number, string>;
+        const sessions = (msg.agentSessions || {}) as Record<number, AgentSessionMeta>;
         // Buffer agents — they'll be added in layoutLoaded after seats are built
         for (const id of incoming) {
           const m = meta[id];
@@ -232,6 +286,20 @@ export function useExtensionMessages(
             }
           }
           return merged.sort((a, b) => a - b);
+        });
+        setAgentSessions((prev) => ({ ...prev, ...sessions }));
+      } else if (msg.type === 'agentSessionInfo') {
+        const id = msg.id as number;
+        mergeAgentSession(id, {
+          sessionId: (msg.sessionId as string | undefined) ?? '',
+          providerId: (msg.providerId as string | undefined) ?? providerId,
+          providerName: (msg.providerName as string | undefined) ?? providerDisplayName,
+          isExternal: (msg.isExternal as boolean | undefined) ?? false,
+          hooksOnly: (msg.hooksOnly as boolean | undefined) ?? false,
+          canFocus:
+            (msg.canFocus as boolean | undefined) ??
+            !((msg.isExternal as boolean | undefined) ?? false),
+          canClose: (msg.canClose as boolean | undefined) ?? true,
         });
       } else if (msg.type === 'agentToolStart') {
         const id = msg.id as number;
@@ -478,6 +546,18 @@ export function useExtensionMessages(
         if (typeof msg.extensionVersion === 'string') {
           setExtensionVersion(msg.extensionVersion as string);
         }
+        if (typeof msg.providerId === 'string') {
+          setProviderId(msg.providerId as string);
+        }
+        if (typeof msg.providerDisplayName === 'string') {
+          setProviderDisplayName(msg.providerDisplayName as string);
+        }
+        if (typeof msg.canLaunchSessions === 'boolean') {
+          setCanLaunchSessions(msg.canLaunchSessions as boolean);
+        }
+        if (typeof msg.hasSessionFiles === 'boolean') {
+          setHasSessionFiles(msg.hasSessionFiles as boolean);
+        }
       } else if (msg.type === 'externalAssetDirectoriesUpdated') {
         if (Array.isArray(msg.dirs)) {
           setExternalAssetDirectories(msg.dirs as string[]);
@@ -516,6 +596,7 @@ export function useExtensionMessages(
 
   return {
     agents,
+    agentSessions,
     selectedAgent,
     agentTools,
     agentStatuses,
@@ -534,5 +615,9 @@ export function useExtensionMessages(
     hooksEnabled,
     setHooksEnabled,
     hooksInfoShown,
+    providerId,
+    providerDisplayName,
+    canLaunchSessions,
+    hasSessionFiles,
   };
 }

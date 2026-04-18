@@ -821,6 +821,8 @@ export function adoptExternalSessionFromHook(
   sessionId: string,
   transcriptPath: string | undefined,
   cwd: string,
+  providerId: string,
+  providerName: string,
   knownJsonlFiles: Set<string>,
   nextAgentIdRef: { current: number },
   agents: Map<number, AgentState>,
@@ -850,6 +852,7 @@ export function adoptExternalSessionFromHook(
     adoptExternalSession(
       transcriptPath,
       projectDir,
+      providerId,
       nextAgentIdRef,
       agents,
       fileWatchers,
@@ -869,6 +872,7 @@ export function adoptExternalSessionFromHook(
     }
     if (adoptedAgent) {
       adoptedAgent.sessionId = sessionId;
+      adoptedAgent.providerId = providerId;
       adoptedAgent.hookDelivered = true;
       onAgentCreated?.(adoptedAgent);
     }
@@ -896,6 +900,7 @@ export function adoptExternalSessionFromHook(
       hadToolsInTurn: false,
       hookDelivered: true,
       hooksOnly: true,
+      providerId,
       lastDataAt: Date.now(),
       linesProcessed: 0,
       seenUnknownRecordTypes: new Set(),
@@ -910,7 +915,16 @@ export function adoptExternalSessionFromHook(
         `[Pixel Agents] Hook: Agent ${id} - detected hooks-only external session${folderName ? ` (${folderName})` : ''}`,
       );
     }
-    webview?.postMessage({ type: 'agentCreated', id, folderName });
+    webview?.postMessage({
+      type: 'agentCreated',
+      id,
+      folderName,
+      sessionId,
+      providerId,
+      providerName,
+      hooksOnly: true,
+      isExternal: true,
+    });
     onAgentCreated?.(agent);
   }
 }
@@ -918,6 +932,7 @@ export function adoptExternalSessionFromHook(
 function adoptExternalSession(
   jsonlFile: string,
   projectDir: string,
+  providerId: string,
   nextAgentIdRef: { current: number },
   agents: Map<number, AgentState>,
   fileWatchers: Map<number, fs.FSWatcher>,
@@ -956,6 +971,7 @@ function adoptExternalSession(
     permissionSent: false,
     hadToolsInTurn: false,
     hookDelivered: false,
+    providerId,
     lastDataAt: Date.now(),
     linesProcessed: 0,
     seenUnknownRecordTypes: new Set(),
@@ -969,7 +985,15 @@ function adoptExternalSession(
 
   // Log is emitted by the caller (adoptExternalSessionFromHook or scanExternalDir)
   // to use the correct prefix (Hook: vs Watcher:).
-  webview?.postMessage({ type: 'agentCreated', id, isExternal: true, folderName });
+  webview?.postMessage({
+    type: 'agentCreated',
+    id,
+    isExternal: true,
+    folderName,
+    sessionId: path.basename(jsonlFile, '.jsonl'),
+    providerId,
+    hooksOnly: false,
+  });
 
   startFileWatching(
     id,
@@ -1162,6 +1186,7 @@ function scanExternalDir(
     adoptExternalSession(
       file,
       projectDir,
+      'claude',
       nextAgentIdRef,
       agents,
       fileWatchers,
@@ -1243,6 +1268,7 @@ function scanGlobalProjectDirs(
       adoptExternalSession(
         file,
         dirPath,
+        'claude',
         nextAgentIdRef,
         agents,
         fileWatchers,
