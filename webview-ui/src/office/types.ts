@@ -180,6 +180,14 @@ export interface Character {
   matrixEffectSeeds: number[];
   /** Workspace folder name (only set for multi-root workspaces) */
   folderName?: string;
+  /** Provider that created this agent/session */
+  providerId?: string;
+  /** Provider display label for UI badges */
+  providerLabel?: string;
+  /** Session identifier shown in UI */
+  sessionId?: string;
+  /** Whether the session has a transcript/jsonl file backing it */
+  hasTranscript?: boolean;
 
   // -- Agent Teams --
   /** Team name this agent belongs to */

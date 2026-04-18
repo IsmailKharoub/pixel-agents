@@ -14,9 +14,9 @@ export interface AgentState {
   activeToolIds: Set<string>;
   activeToolStatuses: Map<string, string>;
   activeToolNames: Map<string, string>;
-  activeSubagentToolIds: Map<string, Set<string>>; // parentToolId → active sub-tool IDs
-  activeSubagentToolNames: Map<string, Map<string, string>>; // parentToolId → (subToolId → toolName)
-  backgroundAgentToolIds: Set<string>; // tool IDs for run_in_background Agent calls (stay alive until queue-operation)
+  activeSubagentToolIds: Map<string, Set<string>>;
+  activeSubagentToolNames: Map<string, Map<string, string>>;
+  backgroundAgentToolIds: Set<string>;
   isWaiting: boolean;
   permissionSent: boolean;
   hadToolsInTurn: boolean;
@@ -34,6 +34,10 @@ export interface AgentState {
   hooksOnly?: boolean;
   /** Provider that created this agent (defaults to 'claude') */
   providerId?: string;
+  /** Friendly provider label for UI */
+  providerLabel?: string;
+  /** Whether a transcript/jsonl file exists for this session */
+  hasTranscript?: boolean;
   /** Set when SessionEnd(reason=clear) fires; cleared when SessionStart(source=clear) reassigns */
   pendingClear?: boolean;
   /** Hook-generated tool ID for PreToolUse/PostToolUse correlation */
@@ -70,6 +74,12 @@ export interface PersistedAgent {
   projectDir: string;
   /** Workspace folder name (only set for multi-root workspaces) */
   folderName?: string;
+  /** Provider that created this agent */
+  providerId?: string;
+  /** Friendly provider label for UI */
+  providerLabel?: string;
+  /** Whether a transcript/jsonl file exists for this session */
+  hasTranscript?: boolean;
 
   // -- Agent Teams --
   teamName?: string;

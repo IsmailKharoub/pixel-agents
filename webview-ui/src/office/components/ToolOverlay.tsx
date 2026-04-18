@@ -35,7 +35,6 @@ interface ToolOverlayProps {
   alwaysShowOverlay: boolean;
 }
 
-/** Derive a short human-readable activity string from tools/status */
 function getActivityText(
   agentId: number,
   agentTools: Record<number, ToolActivity[]>,
@@ -43,13 +42,11 @@ function getActivityText(
 ): string {
   const tools = agentTools[agentId];
   if (tools && tools.length > 0) {
-    // Find the latest non-done tool
     const activeTool = [...tools].reverse().find((t) => !t.done);
     if (activeTool) {
       if (activeTool.permissionWait) return 'Needs approval';
       return activeTool.status;
     }
-    // All tools done but agent still active (mid-turn) — keep showing last tool status
     if (isActive) {
       const lastTool = tools[tools.length - 1];
       if (lastTool) return lastTool.status;
@@ -64,6 +61,30 @@ function getFuelColor(ratio: number): string {
   if (ratio >= TOKEN_DANGER_THRESHOLD) return FUEL_COLOR_DANGER;
   if (ratio >= TOKEN_WARN_THRESHOLD) return FUEL_COLOR_WARN;
   return FUEL_COLOR_OK;
+}
+
+function getProviderBadgeLabel(providerLabel?: string, providerId?: string): string | null {
+  if (providerLabel) return providerLabel;
+  if (!providerId) return null;
+  return providerId.charAt(0).toUpperCase() + providerId.slice(1);
+}
+
+function formatSessionLabel(sessionId?: string): string | null {
+  if (!sessionId) return null;
+  return sessionId.length > 12 ? `${sessionId.slice(0, 6)}…${sessionId.slice(-4)}` : sessionId;
+}
+
+function getRelationshipLabel(
+  isSub: boolean,
+  isTeamLead?: boolean,
+  agentName?: string,
+  leadAgentId?: number,
+): string | null {
+  if (isSub) return 'Worker';
+  if (isTeamLead) return 'Lead';
+  if (agentName) return agentName;
+  if (leadAgentId !== undefined) return 'Worker';
+  return null;
 }
 
 export function ToolOverlay({
@@ -103,7 +124,6 @@ export function ToolOverlay({
   const selectedId = officeState.selectedAgentId;
   const hoveredId = officeState.hoveredAgentId;
 
-  // All character IDs
   const allIds = [...agents, ...subagentCharacters.map((s) => s.id)];
 
   return (
@@ -116,16 +136,13 @@ export function ToolOverlay({
         const isHovered = hoveredId === id;
         const isSub = ch.isSubagent;
 
-        // Only show for hovered or selected agents (unless always-show is on)
         if (!alwaysShowOverlay && !isSelected && !isHovered) return null;
 
-        // Position above character
         const sittingOffset = ch.state === CharacterState.TYPE ? CHARACTER_SITTING_OFFSET_PX : 0;
         const screenX = (deviceOffsetX + ch.x * zoom) / dpr;
         const screenY =
           (deviceOffsetY + (ch.y + sittingOffset - TOOL_OVERLAY_VERTICAL_OFFSET) * zoom) / dpr;
 
-        // Get activity text
         const subHasPermission = isSub && ch.bubbleType === 'permission';
         let activityText: string;
         if (isSub) {
@@ -139,7 +156,6 @@ export function ToolOverlay({
           activityText = getActivityText(id, agentTools, ch.isActive);
         }
 
-        // Determine dot color
         const tools = agentTools[id];
         const hasPermission = subHasPermission || tools?.some((t) => t.permissionWait && !t.done);
         const hasActiveTools = tools?.some((t) => !t.done);
@@ -152,12 +168,28 @@ export function ToolOverlay({
           dotColor = 'var(--color-status-active)';
         }
 
-        // Team info
         const isTeamAgent = !!ch.teamName;
         const teamRoleLabel = ch.isTeamLead ? 'LEAD' : ch.agentName || null;
         const totalTokens = ch.inputTokens + ch.outputTokens;
         const tokenRatio = totalTokens / MAX_CONTEXT_TOKENS;
-        const hasExtraLines = !!(ch.folderName || teamRoleLabel);
+        const providerBadge = getProviderBadgeLabel(ch.providerLabel, ch.providerId);
+        const sessionLabel = formatSessionLabel(ch.sessionId);
+        const relationshipLabel = getRelationshipLabel(
+          isSub,
+          ch.isTeamLead,
+          ch.agentName,
+          ch.leadAgentId,
+        );
+        const transcriptLabel =
+          ch.hasTranscript === false ? 'Live session' : ch.providerId === 'openclaw' ? 'Transcript' : null;
+        const hasExtraLines = !!(
+          ch.folderName ||
+          teamRoleLabel ||
+          providerBadge ||
+          sessionLabel ||
+          relationshipLabel ||
+          transcriptLabel
+        );
 
         return (
           <div
@@ -165,13 +197,13 @@ export function ToolOverlay({
             className="absolute flex flex-col items-center -translate-x-1/2"
             style={{
               left: screenX,
-              top: screenY - (hasExtraLines ? 34 : 28),
+              top: screenY - (hasExtraLines ? 52 : 28),
               pointerEvents: isSelected ? 'auto' : 'none',
               opacity: alwaysShowOverlay && !isSelected && !isHovered ? (isSub ? 0.5 : 0.75) : 1,
               zIndex: isSelected ? 42 : 41,
             }}
           >
-            <div className="flex items-center border-border px-8 pt-2 pb-4 gap-5 pixel-panel whitespace-nowrap max-w-2xs">
+            <div className="flex items-center border-border px-8 pt-2 pb-4 gap-5 pixel-panel whitespace-nowrap max-w-xs">
               {dotColor && (
                 <span
                   className={`w-6 h-6 rounded-full shrink-0 ${isActive && !hasPermission ? 'pixel-pulse' : ''}`}
@@ -179,6 +211,34 @@ export function ToolOverlay({
                 />
               )}
               <div className="flex flex-col gap-0 overflow-hidden">
+                {(providerBadge || sessionLabel || relationshipLabel) && (
+                  <div className="flex items-center gap-2 overflow-hidden">
+                    {providerBadge && (
+                      <span className="text-2xs leading-none px-1 py-px border border-border shrink-0">
+                        {providerBadge}
+                      </span>
+                    )}
+                    {relationshipLabel && (
+                      <span
+                        className="text-2xs leading-none overflow-hidden text-ellipsis block"
+                        style={{
+                          color: ch.isTeamLead ? TEAM_LEAD_COLOR : TEAM_ROLE_COLOR,
+                          fontWeight: ch.isTeamLead ? 'bold' : undefined,
+                        }}
+                      >
+                        {relationshipLabel}
+                      </span>
+                    )}
+                    {sessionLabel && (
+                      <span
+                        className="text-2xs leading-none overflow-hidden text-ellipsis block opacity-80"
+                        title={ch.sessionId}
+                      >
+                        {sessionLabel}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {teamRoleLabel && (
                   <span
                     className="overflow-hidden text-ellipsis block leading-none"
@@ -200,6 +260,11 @@ export function ToolOverlay({
                 >
                   {activityText}
                 </span>
+                {transcriptLabel && (
+                  <span className="text-2xs leading-none overflow-hidden text-ellipsis block opacity-80">
+                    {transcriptLabel}
+                  </span>
+                )}
                 {ch.folderName && (
                   <span className="text-2xs leading-none overflow-hidden text-ellipsis block">
                     {ch.folderName}

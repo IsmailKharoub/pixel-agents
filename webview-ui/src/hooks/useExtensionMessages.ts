@@ -46,6 +46,22 @@ export interface WorkspaceFolder {
   path: string;
 }
 
+interface AgentUiMeta {
+  palette?: number;
+  hueShift?: number;
+  seatId?: string;
+  folderName?: string;
+  providerId?: string;
+  providerLabel?: string;
+  sessionId?: string;
+  hasTranscript?: boolean;
+  teamName?: string;
+  agentName?: string;
+  isTeamLead?: boolean;
+  leadAgentId?: number;
+  teamUsesTmux?: boolean;
+}
+
 interface ExtensionMessageState {
   agents: number[];
   selectedAgent: number | null;
@@ -104,17 +120,24 @@ export function useExtensionMessages(
   const [hooksEnabled, setHooksEnabled] = useState(true);
   const [hooksInfoShown, setHooksInfoShown] = useState(true);
 
-  // Track whether initial layout has been loaded (ref to avoid re-render)
   const layoutReadyRef = useRef(false);
 
   useEffect(() => {
-    // Buffer agents from existingAgents until layout is loaded
     let pendingAgents: Array<{
       id: number;
       palette?: number;
       hueShift?: number;
       seatId?: string;
       folderName?: string;
+      providerId?: string;
+      providerLabel?: string;
+      sessionId?: string;
+      hasTranscript?: boolean;
+      teamName?: string;
+      agentName?: string;
+      isTeamLead?: boolean;
+      leadAgentId?: number;
+      teamUsesTmux?: boolean;
     }> = [];
 
     const handler = (e: MessageEvent) => {
@@ -122,7 +145,6 @@ export function useExtensionMessages(
       const os = getOfficeState();
 
       if (msg.type === 'layoutLoaded') {
-        // Skip external layout updates while editor has unsaved changes
         if (layoutReadyRef.current && isEditDirty?.()) {
           console.log('[Webview] Skipping external layout update — editor has unsaved changes');
           return;
@@ -133,12 +155,25 @@ export function useExtensionMessages(
           os.rebuildFromLayout(layout);
           onLayoutLoaded?.(layout);
         } else {
-          // Default layout — snapshot whatever OfficeState built
           onLayoutLoaded?.(os.getLayout());
         }
-        // Add buffered agents now that layout (and seats) are correct
         for (const p of pendingAgents) {
           os.addAgent(p.id, p.palette, p.hueShift, p.seatId, true, p.folderName);
+          os.setAgentSessionInfo(
+            p.id,
+            p.providerId,
+            p.providerLabel,
+            p.sessionId,
+            p.hasTranscript,
+          );
+          os.setTeamInfo(
+            p.id,
+            p.teamName,
+            p.agentName,
+            p.isTeamLead,
+            p.leadAgentId,
+            p.teamUsesTmux,
+          );
         }
         pendingAgents = [];
         layoutReadyRef.current = true;
@@ -156,27 +191,42 @@ export function useExtensionMessages(
         const teammateName = msg.teammateName as string | undefined;
         const teammateParentId = msg.parentAgentId as number | undefined;
         const teamName = msg.teamName as string | undefined;
+        const providerId = msg.providerId as string | undefined;
+        const providerLabel = msg.providerLabel as string | undefined;
+        const sessionId = msg.sessionId as string | undefined;
+        const hasTranscript = msg.hasTranscript as boolean | undefined;
+        const isTeamLead = msg.isTeamLead as boolean | undefined;
+        const leadAgentId = msg.leadAgentId as number | undefined;
+        const teamUsesTmux = msg.teamUsesTmux as boolean | undefined;
+
         setAgents((prev) => (prev.includes(id) ? prev : [...prev, id]));
-        // Don't auto-select teammates (keep focus on lead)
         if (!isTeammate) {
           setSelectedAgent(id);
         }
         if (isTeammate && teammateParentId !== undefined) {
-          // Teammate: inherit parent's palette and workspace folderName (teammate runs
-          // in the same workspace as the lead). Name shown via agentName (teamRoleLabel).
           const parentCh = os.characters.get(teammateParentId);
           const palette = parentCh ? parentCh.palette : undefined;
           const hueShift = parentCh ? parentCh.hueShift : undefined;
           os.addAgent(id, palette, hueShift, undefined, undefined, parentCh?.folderName);
-          // Set team metadata on the character
+          os.setAgentSessionInfo(
+            id,
+            providerId ?? parentCh?.providerId,
+            providerLabel ?? parentCh?.providerLabel,
+            sessionId ?? parentCh?.sessionId,
+            hasTranscript ?? parentCh?.hasTranscript,
+          );
           const ch = os.characters.get(id);
           if (ch) {
             ch.leadAgentId = teammateParentId;
             ch.teamName = teamName ?? parentCh?.teamName;
             ch.agentName = teammateName;
+            ch.isTeamLead = isTeamLead ?? false;
+            ch.teamUsesTmux = teamUsesTmux ?? parentCh?.teamUsesTmux;
           }
         } else {
           os.addAgent(id, undefined, undefined, undefined, undefined, folderName);
+          os.setAgentSessionInfo(id, providerId, providerLabel, sessionId, hasTranscript);
+          os.setTeamInfo(id, teamName, msg.agentName as string | undefined, isTeamLead, leadAgentId, teamUsesTmux);
         }
         saveAgentSeats(os);
       } else if (msg.type === 'agentClosed') {
@@ -201,18 +251,12 @@ export function useExtensionMessages(
           delete next[id];
           return next;
         });
-        // Remove all sub-agent characters belonging to this agent
         os.removeAllSubagents(id);
         setSubagentCharacters((prev) => prev.filter((s) => s.parentAgentId !== id));
         os.removeAgent(id);
       } else if (msg.type === 'existingAgents') {
         const incoming = msg.agents as number[];
-        const meta = (msg.agentMeta || {}) as Record<
-          number,
-          { palette?: number; hueShift?: number; seatId?: string }
-        >;
-        const folderNames = (msg.folderNames || {}) as Record<number, string>;
-        // Buffer agents — they'll be added in layoutLoaded after seats are built
+        const meta = (msg.agentMeta || {}) as Record<number, AgentUiMeta>;
         for (const id of incoming) {
           const m = meta[id];
           pendingAgents.push({
@@ -220,7 +264,16 @@ export function useExtensionMessages(
             palette: m?.palette,
             hueShift: m?.hueShift,
             seatId: m?.seatId,
-            folderName: folderNames[id],
+            folderName: m?.folderName,
+            providerId: m?.providerId,
+            providerLabel: m?.providerLabel,
+            sessionId: m?.sessionId,
+            hasTranscript: m?.hasTranscript,
+            teamName: m?.teamName,
+            agentName: m?.agentName,
+            isTeamLead: m?.isTeamLead,
+            leadAgentId: m?.leadAgentId,
+            teamUsesTmux: m?.teamUsesTmux,
           });
         }
         setAgents((prev) => {
@@ -252,19 +305,9 @@ export function useExtensionMessages(
         const toolName = (msg.toolName as string | undefined) ?? extractToolName(status);
         os.setAgentTool(id, toolName);
         os.setAgentActive(id, true);
-        // Don't clear the permission bubble if the hook already confirmed permission is needed
         if (!permissionActive) {
           os.clearPermissionBubble(id);
         }
-        // Create sub-agent character for Task/Agent tool subtasks.
-        // In tmux / inline teams mode, Agent tool has run_in_background=true -- those
-        // are handled via the independent teammate path (onTeammateDetected), not here.
-        // runInBackground gates them out so we don't create ghost sub-agents for them.
-        //
-        // Skip creation for synthetic hook-ids. Later SubagentStop/subagentClear use
-        // the REAL tool id from JSONL; creating with a synthetic id would orphan the
-        // sub-agent (mismatched keys). JSONL's agentToolStart (with real id) handles
-        // creation in both hooks and heuristic modes -- ~500ms delay vs instant hook.
         const runInBackground = msg.runInBackground as boolean | undefined;
         if (
           (toolName === 'Task' || toolName === 'Agent') &&
@@ -303,9 +346,6 @@ export function useExtensionMessages(
           delete next[id];
           return next;
         });
-        // Remove all sub-agent characters belonging to this agent.
-        // Exception: team leads with inline teammates -- their sub-agents represent
-        // real teammates and should only be removed by SubagentStop/subagentClear.
         const clearCh = os.characters.get(id);
         const hasInlineTeammates =
           clearCh?.teamName && clearCh?.isTeamLead && !clearCh?.teamUsesTmux;
@@ -350,7 +390,6 @@ export function useExtensionMessages(
       } else if (msg.type === 'subagentToolPermission') {
         const id = msg.id as number;
         const parentToolId = msg.parentToolId as string;
-        // Show permission bubble on the sub-agent character
         const subId = os.getSubagentId(id, parentToolId);
         if (subId !== null) {
           os.showPermissionBubble(subId);
@@ -368,7 +407,6 @@ export function useExtensionMessages(
           };
         });
         os.clearPermissionBubble(id);
-        // Also clear permission bubbles on all sub-agent characters of this parent
         for (const [subId, meta] of os.subagentMeta) {
           if (meta.parentAgentId === id) {
             os.clearPermissionBubble(subId);
@@ -388,10 +426,6 @@ export function useExtensionMessages(
             [id]: { ...agentSubs, [parentToolId]: [...list, { toolId, status, done: false }] },
           };
         });
-        // Update sub-agent character's tool and active state (if already created by
-        // agentToolStart via PreToolUse). The lookup uses the REAL parent tool id from
-        // JSONL, which won't match the synthetic hook-id the sub-agent was created
-        // with -- so this is a best-effort update for the heuristic (JSONL-driven) path.
         const subId = os.getSubagentId(id, parentToolId);
         if (subId !== null) {
           const subToolName = extractToolName(status);
@@ -430,7 +464,6 @@ export function useExtensionMessages(
           }
           return { ...prev, [id]: next };
         });
-        // Remove sub-agent character
         os.removeSubagent(id, parentToolId);
         setSubagentCharacters((prev) =>
           prev.filter((s) => !(s.parentAgentId === id && s.parentToolId === parentToolId)),
@@ -487,7 +520,6 @@ export function useExtensionMessages(
           const catalog = msg.catalog as FurnitureAsset[];
           const sprites = msg.sprites as Record<string, string[][]>;
           console.log(`📦 Webview: Loaded ${catalog.length} furniture assets`);
-          // Build dynamic catalog immediately so getCatalogEntry() works when layoutLoaded arrives next
           buildDynamicCatalog({ catalog, sprites });
           setLoadedAssets({ catalog, sprites });
         } catch (err) {

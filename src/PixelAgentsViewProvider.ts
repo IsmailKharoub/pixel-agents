@@ -65,46 +65,67 @@ import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layout
 import { setHookProvider } from './transcriptParser.js';
 import type { AgentState } from './types.js';
 
+function getProviderLabel(providerId: string | undefined): string {
+  if (providerId === 'openclaw') return 'OpenClaw';
+  if (providerId === 'claude' || !providerId) return 'Claude';
+  return providerId.charAt(0).toUpperCase() + providerId.slice(1);
+}
+
+function hasTranscript(agent: AgentState): boolean {
+  if (agent.hasTranscript !== undefined) return agent.hasTranscript;
+  if (agent.hooksOnly) return false;
+  if (!agent.jsonlFile) return false;
+  return fs.existsSync(agent.jsonlFile);
+}
+
+function toAgentMeta(agent: AgentState): Record<string, unknown> {
+  return {
+    palette: undefined,
+    hueShift: undefined,
+    seatId: undefined,
+    folderName: agent.folderName,
+    providerId: agent.providerId ?? 'claude',
+    providerLabel: agent.providerLabel ?? getProviderLabel(agent.providerId),
+    sessionId: agent.sessionId,
+    hasTranscript: hasTranscript(agent),
+    teamName: agent.teamName,
+    agentName: agent.agentName,
+    isTeamLead: agent.isTeamLead,
+    leadAgentId: agent.leadAgentId,
+    teamUsesTmux: agent.teamUsesTmux,
+  };
+}
+
 export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   nextAgentId = { current: 1 };
   nextTerminalIndex = { current: 1 };
   agents = new Map<number, AgentState>();
   webviewView: vscode.WebviewView | undefined;
 
-  // Per-agent timers
   fileWatchers = new Map<number, fs.FSWatcher>();
   pollingTimers = new Map<number, ReturnType<typeof setInterval>>();
   waitingTimers = new Map<number, ReturnType<typeof setTimeout>>();
   jsonlPollTimers = new Map<number, ReturnType<typeof setInterval>>();
   permissionTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  // /clear detection: project-level scan for new JSONL files
   activeAgentId = { current: null as number | null };
   knownJsonlFiles = new Set<string>();
   projectScanTimer = { current: null as ReturnType<typeof setInterval> | null };
 
-  // External session detection (VS Code extension panel, etc.)
   externalScanTimer: ReturnType<typeof setInterval> | null = null;
   staleCheckTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Global session scanning (opt-in "Watch All Sessions" toggle)
   watchAllSessions = { current: false };
-  // Hooks enabled state (mutable ref for passing to scanners)
   hooksEnabled = { current: true };
   globalDismissedFiles = new Set<string>();
 
-  // Bundled default layout (loaded from assets/default-layout.json)
   defaultLayout: Record<string, unknown> | null = null;
 
-  // Root path of bundled assets (set once on first load)
   private assetsRoot: string | null = null;
 
-  // Cross-window layout sync
   layoutWatcher: LayoutWatcher | null = null;
 
-  // Pixel Agents Server (hook event reception)
   private pixelAgentsServer: PixelAgentsServer | null = null;
-  // ServerConfig is not stored as a field; use this.pixelAgentsServer?.getConfig() if needed.
   private hookEventHandler: HookEventHandler | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {
@@ -123,6 +144,23 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     persistAgents(this.agents, this.context);
   };
 
+  private postAgentCreated(agent: AgentState): void {
+    this.webview?.postMessage({
+      type: 'agentCreated',
+      id: agent.id,
+      folderName: agent.folderName,
+      providerId: agent.providerId ?? 'claude',
+      providerLabel: agent.providerLabel ?? getProviderLabel(agent.providerId),
+      sessionId: agent.sessionId,
+      hasTranscript: hasTranscript(agent),
+      teamName: agent.teamName,
+      agentName: agent.agentName,
+      isTeamLead: agent.isTeamLead,
+      leadAgentId: agent.leadAgentId,
+      teamUsesTmux: agent.teamUsesTmux,
+    });
+  }
+
   private initHooks(): void {
     this.hookEventHandler = new HookEventHandler(
       this.agents,
@@ -133,8 +171,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       this.watchAllSessions,
     );
 
-    // Register Claude's team provider (if present on the hook provider) with the file
-    // watcher module + transcriptParser, plus the teammate removal callback.
     if (claudeProvider.team) {
       setTeamProvider(claudeProvider.team);
     }
@@ -143,10 +179,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
     this.hookEventHandler.setLifecycleCallbacks({
       onExternalSessionDetected: (sessionId, transcriptPath, cwd) => {
-        // Workspace filtering: only adopt if in a tracked project dir or Watch All Sessions is ON
         const projectDir = transcriptPath ? path.dirname(transcriptPath) : cwd;
         if (!isTrackedProjectDir(projectDir) && !this.watchAllSessions.current) {
-          return; // Not our workspace and Watch All is OFF, ignore
+          return;
         }
         adoptExternalSessionFromHook(
           sessionId,
@@ -179,16 +214,15 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.persistAgents,
           );
         }
-        // Update session mapping for future hook events
         const agent = this.agents.get(agentId);
         if (agent) {
           this.unregisterAgentHook(agent);
           agent.sessionId = newSessionId;
+          agent.hasTranscript = !!newTranscriptPath || hasTranscript(agent);
           this.registerAgentHook(agent);
         }
       },
       onSessionResume: (transcriptPath) => {
-        // Clear dismissals so --resume can re-adopt the file
         dismissedJsonlFiles.delete(transcriptPath);
         seededMtimes.delete(transcriptPath);
         this.knownJsonlFiles.delete(transcriptPath);
@@ -217,14 +251,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       onSessionEnd: (agentId) => {
         const agent = this.agents.get(agentId);
         if (!agent) return;
-        // Dismiss the file so heuristic scanners don't re-adopt it
         seededMtimes.delete(agent.jsonlFile);
         dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
-        // If this is a team lead, remove its teammates
         if (agent.isTeamLead) {
           this.removeTeammates(agentId);
         }
-        // External agents: remove immediately (no terminal to keep alive)
         if (agent.isExternal) {
           this.unregisterAgentHook(agent);
           removeAgent(
@@ -250,9 +281,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     this.pixelAgentsServer
       .start()
       .then((config) => {
-        // Server always starts regardless of hooks-enabled state.
-        // It's the foundation for WebSocket transport and health monitoring.
-        // Only hook installation/script-copy is gated by the toggle.
         const hooksEnabled = this.context.globalState.get<boolean>(GLOBAL_KEY_HOOKS_ENABLED, true);
         this.hooksEnabled.current = hooksEnabled;
         if (hooksEnabled) {
@@ -266,8 +294,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       });
   }
 
-  /** Remove all teammates of a lead agent */
-  /** Remove a single teammate agent (used by both hook callback and team config polling). */
   private removeTeammate(teammateAgentId: number, source: string): void {
     const agent = this.agents.get(teammateAgentId);
     if (!agent) return;
@@ -315,15 +341,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  /** Register an agent with the hook event handler for session->agent mapping.
-   *  hookDelivered is NOT set here. It is set only in hookEventHandler.handleEvent()
-   *  when an actual hook event arrives, preserving heuristic fallback for agents
-   *  where hooks aren't working (older Claude, hooks not installed, etc.) */
   registerAgentHook(agent: AgentState): void {
     this.hookEventHandler?.registerAgent(agent.sessionId, agent.id);
   }
 
-  /** Unregister an agent from the hook event handler */
   unregisterAgentHook(agent: AgentState): void {
     this.hookEventHandler?.unregisterAgent(agent.sessionId);
   }
@@ -353,10 +374,13 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           message.folderPath as string | undefined,
           message.bypassPermissions as boolean | undefined,
         );
-        // Register newly created agent(s) with hook handler
         for (const [id, agent] of this.agents) {
           if (!prevAgentIds.has(id)) {
+            agent.providerId = agent.providerId ?? 'claude';
+            agent.providerLabel = agent.providerLabel ?? getProviderLabel(agent.providerId);
+            agent.hasTranscript = hasTranscript(agent);
             this.registerAgentHook(agent);
+            this.postAgentCreated(agent);
           }
         }
       } else if (message.type === 'focusAgent') {
@@ -365,7 +389,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           if (agent.terminalRef) {
             agent.terminalRef.show();
           } else if (agent.leadAgentId !== undefined) {
-            // Teammate (tmux): focus the lead's terminal instead
             const lead = this.agents.get(agent.leadAgentId);
             if (lead?.terminalRef) {
               lead.terminalRef.show();
@@ -378,8 +401,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           if (agent.terminalRef) {
             agent.terminalRef.dispose();
           } else {
-            // External agent — remove from tracking and dismiss the file
-            // so the external scanner doesn't re-adopt it
             dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
             removeAgent(
               message.id,
@@ -395,7 +416,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           }
         }
       } else if (message.type === 'saveAgentSeats') {
-        // Store seat assignments in a separate key (never touched by persistAgents)
         console.log(`[Pixel Agents] State: saveAgentSeats:`, JSON.stringify(message.seats));
         this.context.workspaceState.update(WORKSPACE_KEY_AGENT_SEATS, message.seats);
       } else if (message.type === 'saveLayout') {
@@ -426,13 +446,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         this.context.globalState.update(GLOBAL_KEY_WATCH_ALL_SESSIONS, enabled);
         this.watchAllSessions.current = enabled;
         if (enabled) {
-          // Clear only toggle-specific dismissals so global agents can be re-adopted
           for (const file of this.globalDismissedFiles) {
             dismissedJsonlFiles.delete(file);
           }
           this.globalDismissedFiles.clear();
         } else {
-          // Remove all external agents not from the current workspace folders
           const workspaceDirs = new Set<string>();
           for (const folder of vscode.workspace.workspaceFolders ?? []) {
             const dir = getProjectDirPath(folder.uri.fsPath);
@@ -481,11 +499,12 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           this.webview,
           this.persistAgents,
         );
-        // Register all restored agents with hook handler
         for (const agent of this.agents.values()) {
+          agent.providerId = agent.providerId ?? 'claude';
+          agent.providerLabel = agent.providerLabel ?? getProviderLabel(agent.providerId);
+          agent.hasTranscript = hasTranscript(agent);
           this.registerAgentHook(agent);
         }
-        // Send persisted settings to webview
         const soundEnabled = this.context.globalState.get<boolean>(GLOBAL_KEY_SOUND_ENABLED, true);
         const lastSeenVersion = this.context.globalState.get<string>(
           GLOBAL_KEY_LAST_SEEN_VERSION,
@@ -520,7 +539,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           externalAssetDirectories: config.externalAssetDirectories,
         });
 
-        // Send workspace folders to webview (only when multi-root)
         const wsFolders = vscode.workspace.workspaceFolders;
         if (wsFolders && wsFolders.length > 1) {
           this.webview?.postMessage({
@@ -529,7 +547,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           });
         }
 
-        // Ensure project scan runs even with no restored agents (to adopt external terminals)
         const projectDir = getProjectDirPath();
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         console.log(`[Pixel Agents] Debug: Platform: ${process.platform}, arch: ${process.arch}`);
@@ -552,7 +569,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           this.hooksEnabled,
         );
 
-        // Start external session scanning (detects VS Code extension panel sessions)
         if (!this.externalScanTimer) {
           this.externalScanTimer = startExternalSessionScanning(
             projectDir,
@@ -570,8 +586,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.hooksEnabled,
           );
 
-          // In multi-root workspaces, also scan project dirs for all other folders
-          // so agents running in any workspace folder are discovered
           if (wsFolders && wsFolders.length > 1) {
             for (const folder of wsFolders) {
               const folderProjectDir = getProjectDirPath(folder.uri.fsPath);
@@ -614,21 +628,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           );
         }
 
-        // Load furniture assets BEFORE sending layout
         (async () => {
           try {
             console.log('[Extension] Loading furniture assets...');
             const extensionPath = this.extensionUri.fsPath;
             console.log('[Extension] extensionPath:', extensionPath);
 
-            // Check bundled location first: extensionPath/dist/assets/
             const bundledAssetsDir = path.join(extensionPath, 'dist', 'assets');
             let assetsRoot: string | null = null;
             if (fs.existsSync(bundledAssetsDir)) {
               console.log('[Extension] Found bundled assets at dist/');
               assetsRoot = path.join(extensionPath, 'dist');
             } else if (workspaceRoot) {
-              // Fall back to workspace root (development or external assets)
               console.log('[Extension] Trying workspace for assets...');
               assetsRoot = workspaceRoot;
             }
@@ -637,7 +648,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               console.log('[Extension] ⚠️  No assets directory found');
               if (this.webview) {
                 sendLayout(this.context, this.webview, this.defaultLayout);
-                // Send agent statuses AFTER layoutLoaded so characters exist when messages arrive
                 sendCurrentAgentStatuses(this.agents, this.webview);
                 this.startLayoutWatcher();
               }
@@ -647,10 +657,8 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             console.log('[Extension] Using assetsRoot:', assetsRoot);
             this.assetsRoot = assetsRoot;
 
-            // Load bundled default layout
             this.defaultLayout = loadDefaultLayout(assetsRoot);
 
-            // Load character sprites (bundled + external)
             const charSprites = await this.loadAllCharacterSprites();
             if (charSprites && this.webview) {
               console.log(
@@ -659,14 +667,12 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               sendCharacterSpritesToWebview(this.webview, charSprites);
             }
 
-            // Load floor tiles
             const floorTiles = await loadFloorTiles(assetsRoot);
             if (floorTiles && this.webview) {
               console.log('[Extension] Floor tiles loaded, sending to webview');
               sendFloorTilesToWebview(this.webview, floorTiles);
             }
 
-            // Load wall tiles
             const wallTiles = await loadWallTiles(assetsRoot);
             if (wallTiles && this.webview) {
               console.log('[Extension] Wall tiles loaded, sending to webview');
@@ -681,18 +687,24 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           } catch (err) {
             console.error('[Extension] ❌ Error loading assets:', err);
           }
-          // Always send saved layout (or null for default)
           if (this.webview) {
             console.log('[Extension] Sending saved layout');
             sendLayout(this.context, this.webview, this.defaultLayout);
-            // Send agent statuses AFTER layoutLoaded so characters exist when messages arrive
             sendCurrentAgentStatuses(this.agents, this.webview);
             this.startLayoutWatcher();
           }
         })();
-        sendExistingAgents(this.agents, this.context, this.webview);
+        if (this.webview) {
+          const agents = Array.from(this.agents.values());
+          this.webview.postMessage({
+            type: 'existingAgents',
+            agents: agents.map((agent) => agent.id),
+            agentMeta: Object.fromEntries(agents.map((agent) => [agent.id, toAgentMeta(agent)])),
+          });
+        } else {
+          sendExistingAgents(this.agents, this.context, this.webview);
+        }
       } else if (message.type === 'requestDiagnostics') {
-        // Send connection diagnostics for all agents to the Debug View
         const diagnostics: Array<Record<string, unknown>> = [];
         for (const [, agent] of this.agents) {
           let jsonlExists = false;
@@ -714,6 +726,8 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             fileOffset: agent.fileOffset,
             lastDataAt: agent.lastDataAt,
             linesProcessed: agent.linesProcessed,
+            providerId: agent.providerId ?? 'claude',
+            sessionId: agent.sessionId,
           });
         }
         this.webview?.postMessage({ type: 'agentDiagnostics', agents: diagnostics });
@@ -809,11 +823,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           if (this.activeAgentId.current === id) {
             this.activeAgentId.current = null;
           }
-          // If this is a team lead, remove its teammates
           if (agent.isTeamLead) {
             this.removeTeammates(id);
           }
-          // Dismiss JSONL so external scanner doesn't re-adopt it
           dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
           this.unregisterAgentHook(agent);
           removeAgent(
@@ -832,7 +844,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  /** Export current saved layout as a versioned default-layout-{N}.json (dev utility) */
   exportDefaultLayout(): void {
     const layout = readLayoutFromFile();
     if (!layout) {
@@ -846,7 +857,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     }
     const assetsDir = path.join(workspaceRoot, 'webview-ui', 'public', 'assets');
 
-    // Find the next revision number
     let maxRevision = 0;
     if (fs.existsSync(assetsDir)) {
       for (const file of fs.readdirSync(assetsDir)) {
